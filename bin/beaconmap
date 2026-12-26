@@ -57,17 +57,10 @@ Environment:
   BEACONMAP_IW      path to the iw binary (overrides PATH lookup, enables offline tests)
 
 Exit codes:
-  0 success
-  1 usage or input error
-  2 iw missing or scan failed
-  3 invalid interface name
+  0 success, 1 usage or input error, 2 iw missing or scan failed, 3 invalid interface name
 
 Only use beaconmap against networks you own or are authorised to assess.
 EOF
-}
-
-bm_print_version() {
-  printf 'beaconmap %s\n' "$BM_VERSION"
 }
 
 bm_make_tmp() {
@@ -197,7 +190,7 @@ bm_parse_args() {
       -q) BM_OPT_QUIET=1; shift ;;
       -nc) BM_OPT_NOCOLOR=1; shift ;;
       -h | --help) bm_usage; exit 0 ;;
-      -version | --version) bm_print_version; exit 0 ;;
+      -version | --version) printf 'beaconmap %s\n' "$BM_VERSION"; exit 0 ;;
       *) bm_die 1 "unknown argument: $1 (see -h)" ;;
     esac
   done
@@ -250,7 +243,7 @@ main() {
   fi
   case "$1" in
     -h | --help) bm_usage; exit 0 ;;
-    -version | --version) bm_print_version; exit 0 ;;
+    -version | --version) printf 'beaconmap %s\n' "$BM_VERSION"; exit 0 ;;
   esac
   bm_parse_args "$@"
 }
