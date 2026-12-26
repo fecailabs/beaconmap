@@ -16,5 +16,6 @@ jobs:
       - name: ShellCheck
         run: |
           find . -path ./.git -prune -o -name "*.sh" -print0 | xargs -0 -n1 shellcheck
+          shellcheck bin/beaconmap
       - name: Test
         run: bash tests/runtests.sh

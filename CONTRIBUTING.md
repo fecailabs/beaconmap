@@ -5,7 +5,7 @@ Open an issue to discuss significant changes before sending a pull request.
 ## Checks
 
 ```bash
-shellcheck bin lib tests
+shellcheck bin/beaconmap lib/*.sh tests/*.sh
 bash tests/runtests.sh
 ```
 
