@@ -6,7 +6,7 @@ if [ "$BM_SCRIPT_DIR" = "$0" ]; then
   BM_SCRIPT_DIR="."
 fi
 BM_ROOT=$(CDPATH='' cd -- "$BM_SCRIPT_DIR/.." && pwd) || exit 1
-BM_ORIG_PWD=$PWD
+export BM_ORIG_PWD="$PWD"
 cd -- "$BM_ROOT" || exit 1
 
 source "$BM_ROOT/lib/common.sh"
@@ -184,18 +184,19 @@ bm_parse_args() {
       -o)
         [ "$#" -ge 2 ] || bm_die 1 "flag $1 needs a value"
         BM_OPT_OUT=$(bm_resolve_path "$2")
+        export BM_OPT_OUT
         shift 2
         ;;
-      --json) BM_OPT_JSON=1; shift ;;
-      -q) BM_OPT_QUIET=1; shift ;;
-      -nc) BM_OPT_NOCOLOR=1; shift ;;
+      --json) export BM_OPT_JSON=1; shift ;;
+      -q) export BM_OPT_QUIET=1; shift ;;
+      -nc) export BM_OPT_NOCOLOR=1; shift ;;
       -h | --help) bm_usage; exit 0 ;;
       -version | --version) printf 'beaconmap %s\n' "$BM_VERSION"; exit 0 ;;
       *) bm_die 1 "unknown argument: $1 (see -h)" ;;
     esac
   done
   if [ "$BM_OPT_NOCOLOR" -ne 1 ] && [ -t 1 ]; then
-    BM_COLOR=1
+    export BM_COLOR=1
   fi
   case "$interval" in
     "") interval=4 ;;
