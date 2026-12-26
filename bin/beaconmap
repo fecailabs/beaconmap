@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+set -u
+
+BM_SCRIPT_DIR=${0%/*}
+if [ "$BM_SCRIPT_DIR" = "$0" ]; then
+  BM_SCRIPT_DIR="."
+fi
+BM_ROOT=$(CDPATH='' cd -- "$BM_SCRIPT_DIR/.." && pwd) || exit 1
+BM_ORIG_PWD=$PWD
+cd -- "$BM_ROOT" || exit 1
+
+source "$BM_ROOT/lib/common.sh"
+source "$BM_ROOT/lib/scan.sh"
+source "$BM_ROOT/lib/diff.sh"
+source "$BM_ROOT/lib/output.sh"
+
+BM_TMP_A=""
+BM_TMP_B=""
+BM_TMP_C=""
+BM_TMP_D=""
+
+bm_cleanup() {
+  rm -f "${BM_TMP_A:-}" "${BM_TMP_B:-}" "${BM_TMP_C:-}" "${BM_TMP_D:-}"
+}
+
+bm_usage() {
+  cat <<'EOF'
+beaconmap 0.1.0 - wireless access point surveyor for iw scan output
+
+Usage:
+  beaconmap scan -i <iface> [flags]
+  beaconmap monitor -i <iface> -n <rounds> [--interval <sec>] [flags]
+  beaconmap read -f <file> [flags]
+  beaconmap check [-i <iface>] [flags]
+  beaconmap -h
+  beaconmap -version
+
+Modes:
+  scan     run one iw scan on the interface and print the AP table
+  monitor  run repeated iw scans and report NEW, GONE and SIGNAL-CHANGE events
+  read     parse saved iw scan output from a file (offline pipeline mode)
+  check    verify the iw binary and the interface name are usable
+
+Flags:
+  -i <iface>        wireless interface name
+  -n <rounds>       monitor rounds (1-1000)
+  --interval <sec>  seconds between monitor rounds (0-3600, default 4)
+  -f <file>         saved iw scan output (read mode)
+  -o <file>         write output to file instead of stdout
+  --json            JSON output
+  -q                quiet: suppress headers and informational messages
+  -nc               disable colour
+  -h                show this help
+  -version          print version
+
+Environment:
+  BEACONMAP_IW      path to the iw binary (overrides PATH lookup, enables offline tests)
+
+Exit codes:
+  0 success
+  1 usage or input error
+  2 iw missing or scan failed
+  3 invalid interface name
+
+Only use beaconmap against networks you own or are authorised to assess.
+EOF
+}
+
+bm_print_version() {
+  printf 'beaconmap %s\n' "$BM_VERSION"
+}
+
+bm_make_tmp() {
+  local var=$1
+  local path
+  path=$(mktemp) || bm_die 1 "cannot create temp file"
+  printf -v "$var" '%s' "$path"
+}
+
+cmd_scan() {
+  local iface=$1
+  bm_make_tmp BM_TMP_A
+  bm_make_tmp BM_TMP_B
+  bm_log "scanning interface $iface"
+  bm_run_iw "$iface" > "$BM_TMP_A"
+  bm_parse_scan "$BM_TMP_A" > "$BM_TMP_B"
+  bm_open_output
+  if [ "$BM_OPT_JSON" -eq 1 ]; then
+    bm_print_scan_json "$BM_TMP_B" "$iface"
+  else
+    bm_print_table "$BM_TMP_B"
+  fi
+}
+
+cmd_monitor() {
+  local iface=$1 rounds=$2 interval=$3
+  local round count
+  bm_make_tmp BM_TMP_A
+  bm_make_tmp BM_TMP_B
+  bm_make_tmp BM_TMP_C
+  bm_make_tmp BM_TMP_D
+  : > "$BM_TMP_D"
+  for ((round = 1; round <= rounds; round++)); do
+    bm_log "round $round of $rounds"
+    bm_run_iw "$iface" > "$BM_TMP_A"
+    bm_parse_scan "$BM_TMP_A" > "$BM_TMP_B"
+    if [ "$round" -eq 1 ]; then
+      count=$(wc -l < "$BM_TMP_B")
+      bm_log "baseline: $count networks"
+    else
+      bm_diff_rounds "$round" "$BM_TMP_C" "$BM_TMP_B" >> "$BM_TMP_D"
+    fi
+    cp -- "$BM_TMP_B" "$BM_TMP_C"
+    if [ "$round" -lt "$rounds" ] && [ "$interval" -gt 0 ]; then
+      sleep "$interval"
+    fi
+  done
+  bm_open_output
+  if [ "$BM_OPT_JSON" -eq 1 ]; then
+    bm_print_events_json "$BM_TMP_D" "$iface" "$rounds"
+  else
+    bm_print_events_text "$BM_TMP_D"
+  fi
+}
+
+cmd_read() {
+  local infile=$1 iface=$2
+  bm_make_tmp BM_TMP_A
+  bm_parse_scan "$infile" > "$BM_TMP_A"
+  if [ -z "$iface" ] && [ -n "$BM_SCAN_IFACE" ]; then
+    iface=$BM_SCAN_IFACE
+  fi
+  bm_open_output
+  if [ "$BM_OPT_JSON" -eq 1 ]; then
+    bm_print_scan_json "$BM_TMP_A" "$iface"
+  else
+    bm_print_table "$BM_TMP_A"
+  fi
+}
+
+cmd_check() {
+  local iface=$1 iwbin=""
+  if [ -n "${BEACONMAP_IW:-}" ]; then
+    if [ ! -x "$BEACONMAP_IW" ]; then
+      bm_die 2 "iw binary not found or not executable: $BEACONMAP_IW"
+    fi
+    iwbin=$BEACONMAP_IW
+  else
+    iwbin=$(command -v iw 2>/dev/null)
+    if [ -z "$iwbin" ]; then
+      bm_die 2 "iw not found in PATH"
+    fi
+  fi
+  bm_open_output
+  printf 'iw: %s\n' "$iwbin"
+  if [ -n "$iface" ]; then
+    if bm_valid_interface "$iface"; then
+      printf 'interface: %s (name valid)\n' "$iface"
+    else
+      bm_die 3 "invalid interface name: $iface"
+    fi
+  fi
+}
+
+bm_parse_args() {
+  local mode=$1
+  shift
+  local iface="" rounds="" interval="" infile=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -i)
+        [ "$#" -ge 2 ] || bm_die 1 "flag $1 needs a value"
+        iface=$2
+        shift 2
+        ;;
+      -n)
+        [ "$#" -ge 2 ] || bm_die 1 "flag $1 needs a value"
+        rounds=$2
+        shift 2
+        ;;
+      --interval)
+        [ "$#" -ge 2 ] || bm_die 1 "flag $1 needs a value"
+        interval=$2
+        shift 2
+        ;;
+      -f)
+        [ "$#" -ge 2 ] || bm_die 1 "flag $1 needs a value"
+        infile=$(bm_resolve_path "$2")
+        shift 2
+        ;;
+      -o)
+        [ "$#" -ge 2 ] || bm_die 1 "flag $1 needs a value"
+        BM_OPT_OUT=$(bm_resolve_path "$2")
+        shift 2
+        ;;
+      --json) BM_OPT_JSON=1; shift ;;
+      -q) BM_OPT_QUIET=1; shift ;;
+      -nc) BM_OPT_NOCOLOR=1; shift ;;
+      -h | --help) bm_usage; exit 0 ;;
+      -version | --version) bm_print_version; exit 0 ;;
+      *) bm_die 1 "unknown argument: $1 (see -h)" ;;
+    esac
+  done
+  if [ "$BM_OPT_NOCOLOR" -ne 1 ] && [ -t 1 ]; then
+    BM_COLOR=1
+  fi
+  case "$interval" in
+    "") interval=4 ;;
+    *[!0-9]*) bm_die 1 "invalid interval: $interval (expected integer >= 0)" ;;
+  esac
+  [ "$interval" -le 3600 ] || bm_die 1 "invalid interval: $interval (max 3600)"
+  if [ -n "$rounds" ]; then
+    case "$rounds" in
+      *[!0-9]*) bm_die 1 "invalid rounds: $rounds (expected integer >= 1)" ;;
+    esac
+    [ "$rounds" -ge 1 ] || bm_die 1 "invalid rounds: $rounds (expected integer >= 1)"
+    [ "$rounds" -le 1000 ] || bm_die 1 "invalid rounds: $rounds (max 1000)"
+  fi
+  if [ -n "$iface" ]; then
+    bm_valid_interface "$iface" || bm_die 3 "invalid interface name: $iface"
+  fi
+  case "$mode" in
+    scan)
+      [ -n "$iface" ] || bm_die 1 "scan requires -i <iface> (see -h)"
+      cmd_scan "$iface"
+      ;;
+    monitor)
+      [ -n "$iface" ] || bm_die 1 "monitor requires -i <iface> (see -h)"
+      [ -n "$rounds" ] || bm_die 1 "monitor requires -n <rounds> (see -h)"
+      cmd_monitor "$iface" "$rounds" "$interval"
+      ;;
+    read)
+      bm_require_file "$infile"
+      cmd_read "$infile" "$iface"
+      ;;
+    check)
+      cmd_check "$iface"
+      ;;
+    *)
+      bm_die 1 "unknown mode: $mode (see -h)"
+      ;;
+  esac
+}
+
+main() {
+  trap bm_cleanup EXIT
+  if [ "$#" -eq 0 ]; then
+    bm_usage >&2
+    exit 1
+  fi
+  case "$1" in
+    -h | --help) bm_usage; exit 0 ;;
+    -version | --version) bm_print_version; exit 0 ;;
+  esac
+  bm_parse_args "$@"
+}
+
+main "$@"
